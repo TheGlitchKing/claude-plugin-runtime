@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+
+# Claude Code local overrides
+.claude/settings.local.json
+
+# Semantic Pages index (local vector DB, rebuilt automatically)
+.semantic-pages-index/
+
+# Memory is personal — folder is tracked, contents are not
+.claude/memory/*
+!.claude/memory/.gitkeep
