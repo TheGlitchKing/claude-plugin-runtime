@@ -49,7 +49,26 @@ declare function isCi(): boolean;
 declare function compareVersions(a: string, b: string): number;
 declare function loadPolicy(projectRoot: string, cfg: PluginRuntimeConfig): UpdatePolicy;
 declare function setPolicy(projectRoot: string, cfg: PluginRuntimeConfig, policy: UpdatePolicy): string;
+interface ResolvedInstall {
+    version: string;
+    /** "project" = npm dependency of the cwd (npm can update it).
+     *  "plugin"  = Claude Code plugin install (only /plugin can update it). */
+    kind: "project" | "plugin";
+    /** Package root on disk. "" when the marketplace record omits installPath. */
+    path: string;
+}
+/** Where this plugin is actually installed, in precedence order: npm dependency
+ *  of the cwd, the plugin root Claude Code exports, then the marketplace cache.
+ *  Deliberately does NOT count the package the running CLI lives in — under
+ *  `npx --no <pkg> update` that copy always exists, which is what let a no-op
+ *  update report success. */
+declare function resolveInstall(projectRoot: string, cfg: PluginRuntimeConfig): ResolvedInstall | null;
 declare function installedVersion(projectRoot: string, cfg: PluginRuntimeConfig): string | null;
+/** Where the SessionStart hook is registered, or null. A marketplace plugin
+ *  registers through its own hooks/hooks.json and needs nothing in
+ *  settings.json, so checking only the project file reports a running hook as
+ *  missing. */
+declare function hookRegistration(projectRoot: string, pluginName: string, install: ResolvedInstall | null): string | null;
 declare function fetchLatestVersion(packageName: string, cacheFile: string, opts?: {
     timeoutMs?: number;
     ttlMs?: number;
@@ -85,4 +104,4 @@ interface RegisterCommandsOptions extends PluginRuntimeConfig {
  */
 declare function registerUpdateCommands(program: any, opts: RegisterCommandsOptions): void;
 
-export { type PluginRuntimeConfig, type PostinstallOptions, type PostinstallResult, type RegisterCommandsOptions, type SessionStartOptions, type SessionStartResult, type UpdatePolicy, VALID_POLICIES, compareVersions, fetchLatestVersion, installedVersion, isCi, loadPolicy, readJson, registerUpdateCommands, runPostinstall, runSessionStart, setPolicy, settingsHasMatchingHook, writeJson };
+export { type PluginRuntimeConfig, type PostinstallOptions, type PostinstallResult, type RegisterCommandsOptions, type ResolvedInstall, type SessionStartOptions, type SessionStartResult, type UpdatePolicy, VALID_POLICIES, compareVersions, fetchLatestVersion, hookRegistration, installedVersion, isCi, loadPolicy, readJson, registerUpdateCommands, resolveInstall, runPostinstall, runSessionStart, setPolicy, settingsHasMatchingHook, writeJson };
