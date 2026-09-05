@@ -72,15 +72,37 @@ function setPolicy(projectRoot, cfg, policy) {
   writeJson(path, current);
   return path;
 }
-function installedVersion(projectRoot, cfg) {
-  const localPkg = join(projectRoot, "node_modules", ...cfg.packageName.split("/"), "package.json");
-  const pkg = readJson(localPkg);
-  if (pkg?.version) return pkg.version;
+function marketplaceInstall(projectRoot, pluginName) {
+  const db = readJson(
+    join(homedir(), ".claude", "plugins", "installed_plugins.json")
+  );
+  const entries = Object.entries(db?.plugins ?? {}).filter(([k]) => k === pluginName || k.startsWith(`${pluginName}@`)).flatMap(([, v]) => Array.isArray(v) ? v : []);
+  const here = resolve(projectRoot);
+  const pick = entries.find((e) => e?.scope === "project" && e?.projectPath && resolve(e.projectPath) === here) ?? entries.find((e) => e?.scope === "user");
+  if (!pick?.version) return null;
+  return { version: pick.version, kind: "plugin", path: pick.installPath ?? "" };
+}
+function resolveInstall(projectRoot, cfg) {
+  const localDir = join(projectRoot, "node_modules", ...cfg.packageName.split("/"));
+  const pkg = readJson(join(localDir, "package.json"));
+  if (pkg?.version) return { version: pkg.version, kind: "project", path: localDir };
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
   if (pluginRoot) {
     const ppkg = readJson(join(pluginRoot, "package.json"));
-    if (ppkg?.version) return ppkg.version;
+    if (ppkg?.version) return { version: ppkg.version, kind: "plugin", path: pluginRoot };
   }
+  return marketplaceInstall(projectRoot, cfg.pluginName);
+}
+function installedVersion(projectRoot, cfg) {
+  return resolveInstall(projectRoot, cfg)?.version ?? null;
+}
+function hookRegistration(projectRoot, pluginName, install) {
+  if (settingsHasMatchingHook(readJson(join(projectRoot, ".claude", "settings.json")), pluginName))
+    return ".claude/settings.json";
+  if (settingsHasMatchingHook(readJson(join(homedir(), ".claude", "settings.json")), pluginName))
+    return "~/.claude/settings.json";
+  if (install?.kind === "plugin" && install.path && existsSync(join(install.path, "hooks", "hooks.json")))
+    return "plugin hooks.json";
   return null;
 }
 async function fetchLatestVersion(packageName, cacheFile, opts = {}) {
@@ -310,8 +332,28 @@ async function runSessionStart(opts) {
 function registerUpdateCommands(program, opts) {
   program.command("update").description(`Update ${opts.packageName} to the latest version (project-local install)`).action(async () => {
     const cwd = process.cwd();
-    const before = installedVersion(cwd, opts);
-    console.log(`Current: ${before ?? "(not installed)"}`);
+    const install = resolveInstall(cwd, opts);
+    if (!install) {
+      console.error(`update failed: no managed install of ${opts.packageName} found.`);
+      console.error("Looked in:");
+      console.error(`  ${join(cwd, "node_modules", ...opts.packageName.split("/"), "package.json")}`);
+      if (process.env.CLAUDE_PLUGIN_ROOT)
+        console.error(`  ${join(process.env.CLAUDE_PLUGIN_ROOT, "package.json")}`);
+      console.error(`  ${join(homedir(), ".claude", "plugins", "installed_plugins.json")}`);
+      console.error(`
+Install it with \`npm i -D ${opts.packageName}\`,`);
+      console.error("or install the marketplace plugin with `/plugin` inside Claude Code.");
+      process.exit(1);
+    }
+    if (install.kind === "plugin") {
+      console.error(`${opts.pluginName} v${install.version} is installed as a Claude Code plugin:`);
+      console.error(`  ${install.path || "(path unknown)"}`);
+      console.error("\nnpm cannot update that copy. Update it with `/plugin` inside Claude Code,");
+      console.error(`or add a project-local install with \`npm i -D ${opts.packageName}\`.`);
+      process.exit(1);
+    }
+    const before = install.version;
+    console.log(`Current: ${before}`);
     const r = spawnSync("npm", ["update", opts.packageName], { cwd, stdio: "inherit" });
     if (r.status !== 0) {
       console.error("npm update failed.");
@@ -338,17 +380,17 @@ function registerUpdateCommands(program, opts) {
   });
   program.command("status").description("Show installed version, latest available, policy, and hook registration state").action(async () => {
     const cwd = process.cwd();
-    const current = installedVersion(cwd, opts);
+    const install = resolveInstall(cwd, opts);
     const cacheFile = join(cwd, ".claude", `.${opts.pluginName}-update-cache.json`);
     const latest = await fetchLatestVersion(opts.packageName, cacheFile, { timeoutMs: 5e3, ttlMs: 0 });
     const policy = loadPolicy(cwd, opts);
-    const settings = readJson(join(cwd, ".claude", "settings.json"));
-    const hookRegistered = settingsHasMatchingHook(settings, opts.pluginName);
+    const hookAt = hookRegistration(cwd, opts.pluginName, install);
+    const where = install?.kind === "plugin" ? "claude plugin" : "npm project dep";
     console.log(`${opts.pluginName} status`);
-    console.log(`  installed: ${current ?? "(not installed)"}`);
+    console.log(`  installed: ${install ? `${install.version} (${where})` : "(not installed)"}`);
     console.log(`  latest:    ${latest ?? "(unknown)"}`);
     console.log(`  policy:    ${policy}`);
-    console.log(`  hook:      ${hookRegistered ? "registered in .claude/settings.json" : "not in .claude/settings.json"}`);
+    console.log(`  hook:      ${hookAt ? `registered in ${hookAt}` : "not registered"}`);
     process.exit(0);
   });
   program.command("relink").description("Re-run the skill linker (refreshes symlinks from node_modules into .claude/skills/)").action(() => {
@@ -364,11 +406,13 @@ export {
   VALID_POLICIES,
   compareVersions,
   fetchLatestVersion,
+  hookRegistration,
   installedVersion,
   isCi,
   loadPolicy,
   readJson,
   registerUpdateCommands,
+  resolveInstall,
   runPostinstall,
   runSessionStart,
   setPolicy,
